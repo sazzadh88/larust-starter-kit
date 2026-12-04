@@ -1,0 +1,120 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    schedule:
+        # Weekly, to catch changes in the `laravel new --rust` skeleton...
+        - cron: '0 6 * * 1'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    installer:
+        name: Installer
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - uses: Swatinem/rust-cache@v2
+
+            - name: Check formatting
+              run: cargo fmt --check
+
+            - name: Lint
+              run: cargo clippy --all-targets -- -D warnings
+
+            - name: Test
+              run: cargo test
+
+    fresh-app:
+        name: Fresh app (${{ matrix.database }})
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                database: [postgres, sqlite]
+        services:
+            postgres:
+                image: postgres:18-alpine
+                env:
+                    POSTGRES_PASSWORD: password
+                    POSTGRES_DB: laravel
+                ports:
+                    - 5432:5432
+                options: >-
+                    --health-cmd "pg_isready -U postgres"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 10
+        env:
+            APP_DIR: ${{ github.workspace }}/../app
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            DB_CONNECTION: ${{ matrix.database }}
+            DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgres://postgres:password@127.0.0.1:5432/laravel' || 'sqlite://storage/app/database.sqlite?mode=rwc' }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
+
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+
+            - name: Install the Laravel CLI
+              run: |
+                  curl -fsSL https://laravel.com/install.sh | sh
+                  echo "$HOME/.laravel/bin" >> "$GITHUB_PATH"
+
+            - name: Create a Laravel for Rust application
+              working-directory: ${{ github.workspace }}/..
+              run: laravel new --rust app < /dev/null
+
+            - name: Switch the application to SQLite
+              if: matrix.database == 'sqlite'
+              working-directory: ${{ env.APP_DIR }}
+              run: sed -i 's/"database-postgres"/"database-sqlite"/' Cargo.toml
+
+            - name: Install the starter kit
+              run: |
+                  cargo install --path . --locked
+                  cd "$APP_DIR" && larust-starter-kit install
+
+            - name: Check formatting
+              working-directory: ${{ env.APP_DIR }}
+              run: cargo fmt --check
+
+            - name: Lint
+              working-directory: ${{ env.APP_DIR }}
+              run: cargo clippy --all-targets -- -D warnings
+
+            - name: Migrate
+              working-directory: ${{ env.APP_DIR }}
+              run: cargo run -- migrate
+
+            - name: Test
+              working-directory: ${{ env.APP_DIR }}
+              run: cargo test
+
+            - name: Typecheck, lint, and build the frontend
+              working-directory: ${{ env.APP_DIR }}
+              run: |
+                  npm run types:check
+                  npm run check
+                  npm run build

@@ -1,0 +1,16 @@
+[package]
+name = "larust-starter-kit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Authentication starter kit installer for Laravel for Rust: login, registration, password reset, settings, devices, and two-factor authentication."
+license = "MIT"
+repository = "https://github.com/sazzadh88/larust-starter-kit"
+readme = "README.md"
+keywords = ["laravel", "starter-kit", "authentication", "two-factor", "inertia"]
+categories = ["command-line-utilities", "web-programming"]
+publish = false
+
+[[bin]]
+name = "larust-starter-kit"
+path = "src/main.rs"
