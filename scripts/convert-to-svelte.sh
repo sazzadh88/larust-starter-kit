@@ -54,6 +54,12 @@ export default defineConfig({
 });
 EOF
 
+# Without a svelte.config.js, svelte-check loads vite.config.ts, whose Laravel plugin refuses to run when CI=true...
+cat > svelte.config.js <<'EOF'
+/** @type {import("@sveltejs/vite-plugin-svelte").SvelteConfig} */
+export default {};
+EOF
+
 cat > tsconfig.json <<'EOF'
 {
     "compilerOptions": {
