@@ -3,11 +3,10 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
-/// Files the kit writes into an application, keyed by their path inside it.
-pub const STUBS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/stubs.rs"));
-
-/// The untouched `laravel new --rust` versions of the skeleton files the kit replaces.
-pub const SKELETON: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/skeleton.rs"));
+// `STUBS_*`: files the kit writes, keyed by their path inside an application.
+// `SKELETON_*`: the untouched versions of the files it replaces, from `laravel new --rust`
+// (and, for Vue and Svelte, from the conversion scripts in `scripts/`).
+include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
 pub const SUPPORTED_VERSION: &str = "0.2";
 
@@ -31,6 +30,64 @@ const DEPENDENCIES: &[(&str, &str)] = &[
     ),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frontend {
+    React,
+    Vue,
+    Svelte,
+}
+
+impl Frontend {
+    pub const ALL: [Frontend; 3] = [Frontend::React, Frontend::Vue, Frontend::Svelte];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|frontend| frontend.name() == name.to_lowercase())
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Frontend::React => "react",
+            Frontend::Vue => "vue",
+            Frontend::Svelte => "svelte",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Frontend::React => "React",
+            Frontend::Vue => "Vue",
+            Frontend::Svelte => "Svelte",
+        }
+    }
+
+    /// The Inertia adapter an application using this frontend depends on.
+    fn adapter(self) -> &'static str {
+        match self {
+            Frontend::React => "@inertiajs/react",
+            Frontend::Vue => "@inertiajs/vue3",
+            Frontend::Svelte => "@inertiajs/svelte",
+        }
+    }
+
+    fn stubs(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Frontend::React => STUBS_REACT,
+            Frontend::Vue => STUBS_VUE,
+            Frontend::Svelte => STUBS_SVELTE,
+        }
+    }
+
+    fn skeleton(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Frontend::React => SKELETON_REACT,
+            Frontend::Vue => SKELETON_VUE,
+            Frontend::Svelte => SKELETON_SVELTE,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppState {
     /// A fresh `laravel new --rust` application.
@@ -44,6 +101,7 @@ pub enum AppState {
 #[derive(Debug)]
 pub struct Plan {
     pub state: AppState,
+    pub frontend: Frontend,
     /// Files with changes of their own that installing would overwrite.
     pub conflicts: Vec<&'static str>,
     /// Migrations the application added beyond the skeleton's.
@@ -58,7 +116,7 @@ pub struct Report {
     pub backup: Option<PathBuf>,
 }
 
-pub fn plan(app: &Path) -> Result<Plan, String> {
+pub fn plan(app: &Path, requested: Option<Frontend>) -> Result<Plan, String> {
     let manifest = fs::read_to_string(app.join("Cargo.toml")).unwrap_or_default();
 
     if dependency_line(&manifest, "laravel-rust").is_none() || !app.join("src/app.rs").is_file() {
@@ -69,6 +127,34 @@ pub fn plan(app: &Path) -> Result<Plan, String> {
     }
 
     let mut warnings = Vec::new();
+    let detected = detect_frontends(app);
+
+    let frontend = match (requested, detected.as_slice()) {
+        (Some(frontend), _) => {
+            if !detected.contains(&frontend) {
+                warnings.push(format!(
+                    "package.json doesn't depend on {}, but installing the {} pages as requested.",
+                    frontend.adapter(),
+                    frontend.label()
+                ));
+            }
+            frontend
+        }
+        (None, [frontend]) => *frontend,
+        (None, []) => {
+            return Err(
+                "Couldn't find an Inertia frontend in package.json. The kit supports React (@inertiajs/react), Vue (@inertiajs/vue3), and Svelte (@inertiajs/svelte). Pass --frontend to choose one."
+                    .to_owned(),
+            );
+        }
+        (None, several) => {
+            let names: Vec<&str> = several.iter().map(|frontend| frontend.adapter()).collect();
+            return Err(format!(
+                "package.json depends on more than one Inertia frontend ({}). Pass --frontend react, vue, or svelte to choose one.",
+                names.join(", ")
+            ));
+        }
+    };
 
     match laravel_rust_version(&manifest) {
         Some(version) if version.starts_with(SUPPORTED_VERSION) => {}
@@ -87,7 +173,7 @@ pub fn plan(app: &Path) -> Result<Plan, String> {
         );
     }
 
-    let conflicts = conflicts(app);
+    let conflicts = conflicts(app, frontend);
     let extra_migrations = extra_migrations(app);
 
     let state = if app.join(INSTALLED_MARKER).exists() {
@@ -100,6 +186,7 @@ pub fn plan(app: &Path) -> Result<Plan, String> {
 
     Ok(Plan {
         state,
+        frontend,
         conflicts,
         extra_migrations,
         warnings,
@@ -114,7 +201,7 @@ pub fn apply(app: &Path, plan: &Plan) -> Result<Report, String> {
             Some(back_up(app, &plan.conflicts).map_err(|e| format!("backup failed: {e}"))?);
     }
 
-    for (path, contents) in STUBS {
+    for (path, contents) in stubs(plan.frontend) {
         let target = app.join(path);
 
         if fs::read_to_string(&target).is_ok_and(|current| same(&current, contents)) {
@@ -136,15 +223,32 @@ pub fn apply(app: &Path, plan: &Plan) -> Result<Report, String> {
     Ok(report)
 }
 
-fn conflicts(app: &Path) -> Vec<&'static str> {
-    STUBS
-        .iter()
+/// Every file the kit writes for `frontend`: the shared backend, then that frontend's pages.
+pub fn stubs(frontend: Frontend) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    STUBS_SHARED.iter().chain(frontend.stubs())
+}
+
+fn skeleton(frontend: Frontend) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    SKELETON_SHARED.iter().chain(frontend.skeleton())
+}
+
+fn detect_frontends(app: &Path) -> Vec<Frontend> {
+    let package = fs::read_to_string(app.join("package.json")).unwrap_or_default();
+
+    Frontend::ALL
+        .into_iter()
+        .filter(|frontend| package.contains(&format!("\"{}\"", frontend.adapter())))
+        .collect()
+}
+
+fn conflicts(app: &Path, frontend: Frontend) -> Vec<&'static str> {
+    stubs(frontend)
         .filter(|(path, stub)| {
             let Ok(current) = fs::read_to_string(app.join(path)) else {
                 return false;
             };
 
-            let pristine = SKELETON.iter().find(|(skeleton, _)| skeleton == path);
+            let pristine = skeleton(frontend).find(|(original, _)| original == path);
 
             !same(&current, stub) && !pristine.is_some_and(|(_, original)| same(&current, original))
         })
@@ -344,11 +448,48 @@ mod tests {
 
     #[test]
     fn every_skeleton_file_is_replaced_by_a_stub() {
-        for (path, _) in SKELETON {
-            assert!(
-                STUBS.iter().any(|(stub, _)| stub == path),
-                "{path} has no stub"
+        for frontend in Frontend::ALL {
+            for (path, _) in skeleton(frontend) {
+                assert!(
+                    stubs(frontend).any(|(stub, _)| stub == path),
+                    "{path} has no {} stub",
+                    frontend.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_frontend_has_the_same_pages() {
+        let pages = |frontend: Frontend| -> Vec<String> {
+            let mut pages: Vec<String> = frontend
+                .stubs()
+                .iter()
+                .filter_map(|(path, _)| path.strip_prefix("resources/js/pages/"))
+                .map(|path| {
+                    path.rsplit_once('.')
+                        .map_or(path, |(stem, _)| stem)
+                        .to_owned()
+                })
+                .collect();
+            pages.sort();
+            pages
+        };
+
+        for frontend in [Frontend::Vue, Frontend::Svelte] {
+            assert_eq!(
+                pages(frontend),
+                pages(Frontend::React),
+                "{} pages",
+                frontend.name()
             );
         }
+    }
+
+    #[test]
+    fn parses_frontend_names() {
+        assert_eq!(Frontend::parse("vue"), Some(Frontend::Vue));
+        assert_eq!(Frontend::parse("Svelte"), Some(Frontend::Svelte));
+        assert_eq!(Frontend::parse("angular"), None);
     }
 }

@@ -4,23 +4,26 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use install::AppState;
+use install::{AppState, Frontend};
 
 const USAGE: &str = "Larust Starter Kit: authentication scaffolding for Laravel for Rust
 
-Usage: larust-starter-kit install [APP_DIR] [--force]
+Usage: larust-starter-kit install [APP_DIR] [--frontend <react|vue|svelte>] [--force]
 
 Arguments:
-  APP_DIR        The application to install into [default: current directory]
+  APP_DIR                  The application to install into [default: current directory]
 
 Options:
-  -f, --force    Install without asking, even into an existing or already
-                 installed application (changed files are backed up first)
-  -h, --help     Print this help
-  -V, --version  Print the version";
+      --frontend <NAME>    The pages to install: react, vue, or svelte
+                           [default: detected from package.json]
+  -f, --force              Install without asking, even into an existing or already
+                           installed application (changed files are backed up first)
+  -h, --help               Print this help
+  -V, --version            Print the version";
 
 struct Args {
     app: PathBuf,
+    frontend: Option<Frontend>,
     force: bool,
 }
 
@@ -56,11 +59,21 @@ fn parse(args: &[String]) -> Result<Args, String> {
     }
 
     let mut force = false;
+    let mut frontend = None;
     let mut app = None;
+    let mut rest = rest.iter();
 
-    for arg in rest {
+    while let Some(arg) = rest.next() {
         match arg.as_str() {
             "-f" | "--force" => force = true,
+            "--frontend" => {
+                let name = rest
+                    .next()
+                    .ok_or("--frontend needs a value: react, vue, or svelte")?;
+                frontend = Some(Frontend::parse(name).ok_or_else(|| {
+                    format!("unknown frontend `{name}`. Choose react, vue, or svelte.")
+                })?);
+            }
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown option `{flag}`\n\n{USAGE}"));
             }
@@ -71,26 +84,32 @@ fn parse(args: &[String]) -> Result<Args, String> {
 
     Ok(Args {
         app: app.unwrap_or_else(|| PathBuf::from(".")),
+        frontend,
         force,
     })
 }
 
 fn run(args: &Args) -> Result<(), String> {
-    let plan = install::plan(&args.app)?;
+    let plan = install::plan(&args.app, args.frontend)?;
 
     for warning in &plan.warnings {
         println!("warning: {warning}");
     }
 
     match plan.state {
-        AppState::Fresh => println!("Fresh Laravel for Rust application detected."),
+        AppState::Fresh => println!(
+            "Fresh Laravel for Rust application detected ({}).",
+            plan.frontend.label()
+        ),
         AppState::AlreadyInstalled if !args.force => {
             return Err(
                 "The starter kit is already installed in this application. Pass --force to reinstall it."
                     .to_owned(),
             );
         }
-        AppState::AlreadyInstalled => println!("Reinstalling the starter kit."),
+        AppState::AlreadyInstalled => {
+            println!("Reinstalling the starter kit ({}).", plan.frontend.label())
+        }
         AppState::Existing => {
             describe_existing(&plan);
 
@@ -130,7 +149,10 @@ fn run(args: &Args) -> Result<(), String> {
 }
 
 fn describe_existing(plan: &install::Plan) {
-    println!("warning: This doesn't look like a fresh Laravel for Rust application.");
+    println!(
+        "warning: This doesn't look like a fresh Laravel for Rust application ({} frontend).",
+        plan.frontend.label()
+    );
 
     if !plan.conflicts.is_empty() {
         println!("\nThese files have your own changes and will be overwritten:");

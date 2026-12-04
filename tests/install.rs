@@ -8,6 +8,11 @@ const MARKER: &str =
 
 /// A fresh `laravel new --rust` application, reduced to the files the installer reads.
 fn fresh_app() -> PathBuf {
+    fresh_app_with("react")
+}
+
+/// A fresh application converted to `frontend` (react, vue, or svelte).
+fn fresh_app_with(frontend: &str) -> PathBuf {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     let app = env::temp_dir().join(format!(
@@ -20,8 +25,17 @@ fn fresh_app() -> PathBuf {
 
     let kit = Path::new(env!("CARGO_MANIFEST_DIR"));
     copy_dir(&kit.join("tests/fixtures/app"), &app);
-    copy_dir(&kit.join("skeleton"), &app);
+    copy_dir(&kit.join("skeleton/shared"), &app);
+    copy_dir(&kit.join("skeleton").join(frontend), &app);
     fs::rename(app.join("Cargo.toml.fixture"), app.join("Cargo.toml")).unwrap();
+
+    let adapter = match frontend {
+        "vue" => "@inertiajs/vue3",
+        "svelte" => "@inertiajs/svelte",
+        _ => "@inertiajs/react",
+    };
+    let package = read(&app, "package.json").replace("@inertiajs/react", adapter);
+    fs::write(app.join("package.json"), package).unwrap();
 
     app
 }
@@ -48,10 +62,17 @@ fn read(app: &Path, path: &str) -> String {
     fs::read_to_string(app.join(path)).unwrap()
 }
 
-fn stubs() -> Vec<(String, String)> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("stubs");
+/// The files the kit should write for `frontend`: the shared stubs plus that frontend's.
+fn stubs(frontend: &str) -> Vec<(String, String)> {
     let mut files = Vec::new();
-    collect(&root, &root, &mut files);
+
+    for set in ["shared", frontend] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("stubs")
+            .join(set);
+        collect(&root, &root, &mut files);
+    }
+
     files
 }
 
@@ -94,9 +115,9 @@ fn installs_into_a_fresh_application() {
     let output = install(&app, &[]);
 
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&output).contains("Fresh Laravel for Rust application detected."));
+    assert!(stdout(&output).contains("Fresh Laravel for Rust application detected (React)."));
 
-    for (path, contents) in stubs() {
+    for (path, contents) in stubs("react") {
         assert_eq!(read(&app, &path), contents, "{path} wasn't installed");
     }
 
@@ -257,4 +278,89 @@ fn prints_help() {
 
     assert!(output.status.success());
     assert!(stdout(&output).contains("Usage: larust-starter-kit install"));
+}
+
+#[test]
+fn installs_vue_pages_into_a_vue_application() {
+    let app = fresh_app_with("vue");
+
+    let output = install(&app, &[]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Fresh Laravel for Rust application detected (Vue)."));
+
+    for (path, contents) in stubs("vue") {
+        assert_eq!(read(&app, &path), contents, "{path} wasn't installed");
+    }
+
+    assert!(app.join("resources/js/pages/auth/Login.vue").exists());
+    assert!(!app.join("resources/js/pages/auth/Login.tsx").exists());
+}
+
+#[test]
+fn installs_svelte_pages_into_a_svelte_application() {
+    let app = fresh_app_with("svelte");
+
+    let output = install(&app, &[]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("Fresh Laravel for Rust application detected (Svelte)."));
+
+    for (path, contents) in stubs("svelte") {
+        assert_eq!(read(&app, &path), contents, "{path} wasn't installed");
+    }
+
+    assert!(app.join("resources/js/pages/auth/Login.svelte").exists());
+    assert!(!app.join("resources/js/pages/auth/Login.tsx").exists());
+}
+
+#[test]
+fn requires_an_inertia_frontend() {
+    let app = fresh_app();
+    let package = read(&app, "package.json").replace("\"@inertiajs/react\"", "\"left-pad\"");
+    fs::write(app.join("package.json"), package).unwrap();
+
+    let output = install(&app, &[]);
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("Couldn't find an Inertia frontend in package.json"));
+    assert!(!app.join(MARKER).exists());
+}
+
+#[test]
+fn asks_which_frontend_when_there_are_several() {
+    let app = fresh_app();
+    let package = read(&app, "package.json").replace(
+        "\"@inertiajs/react\": \"^3.8.0\",",
+        "\"@inertiajs/react\": \"^3.8.0\",\n        \"@inertiajs/vue3\": \"^3.8.0\",",
+    );
+    fs::write(app.join("package.json"), package).unwrap();
+
+    let ambiguous = install(&app, &[]);
+
+    assert!(!ambiguous.status.success());
+    assert!(stderr(&ambiguous).contains("more than one Inertia frontend"));
+
+    let chosen = install(&app, &["--frontend", "vue"]);
+
+    assert!(chosen.status.success(), "{}", stderr(&chosen));
+    assert!(app.join("resources/js/pages/auth/Login.vue").exists());
+}
+
+#[test]
+fn warns_when_the_chosen_frontend_is_not_installed() {
+    let app = fresh_app();
+
+    let output = install(&app, &["--frontend", "svelte"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("doesn't depend on @inertiajs/svelte"));
+}
+
+#[test]
+fn rejects_unknown_frontends() {
+    let output = install(&fresh_app(), &["--frontend", "angular"]);
+
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("unknown frontend `angular`"));
 }

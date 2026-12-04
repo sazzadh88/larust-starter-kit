@@ -1,20 +1,31 @@
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+/// Embeds every file under `stubs/<set>` and `skeleton/<set>` as `&[(relative_path, contents)]` constants...
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    fs::write(out.join("stubs.rs"), embed(&root.join("stubs"))).unwrap();
-    fs::write(out.join("skeleton.rs"), embed(&root.join("skeleton"))).unwrap();
+    let mut generated = String::new();
+
+    for kind in ["stubs", "skeleton"] {
+        for set in ["shared", "react", "vue", "svelte"] {
+            let name = format!("{}_{}", kind, set).to_uppercase();
+            let files = embed(&root.join(kind).join(set));
+            generated.push_str(&format!("pub const {name}: &[(&str, &str)] = {files};\n"));
+        }
+    }
+
+    fs::write(out.join("embedded.rs"), generated).unwrap();
 }
 
-/// Generates a `&[(relative_path, contents)]` slice literal for every file under `dir`...
 fn embed(dir: &Path) -> String {
     println!("cargo:rerun-if-changed={}", dir.display());
 
     let mut files = Vec::new();
-    collect(dir, &mut files);
+    if dir.is_dir() {
+        collect(dir, &mut files);
+    }
     files.sort();
 
     let entries: String = files

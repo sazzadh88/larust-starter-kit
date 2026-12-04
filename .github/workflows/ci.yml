@@ -42,12 +42,16 @@ jobs:
               run: cargo test
 
     fresh-app:
-        name: Fresh app (${{ matrix.database }})
+        name: Fresh app (${{ matrix.frontend }}, ${{ matrix.database }})
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
             matrix:
-                database: [postgres, sqlite]
+                include:
+                    - { frontend: react, database: postgres }
+                    - { frontend: react, database: sqlite }
+                    - { frontend: vue, database: postgres }
+                    - { frontend: svelte, database: postgres }
         services:
             postgres:
                 image: postgres:18-alpine
@@ -90,6 +94,10 @@ jobs:
               if: matrix.database == 'sqlite'
               working-directory: ${{ env.APP_DIR }}
               run: sed -i 's/"database-postgres"/"database-sqlite"/' Cargo.toml
+
+            - name: Convert the application to ${{ matrix.frontend }}
+              if: matrix.frontend != 'react'
+              run: bash scripts/convert-to-${{ matrix.frontend }}.sh "$APP_DIR"
 
             - name: Install the starter kit
               run: |
